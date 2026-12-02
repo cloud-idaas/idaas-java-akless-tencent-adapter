@@ -11,7 +11,7 @@
     </parent>
 
     <artifactId>idaas-java-akless-tencent-adapter</artifactId>
-    <version>0.0.1-beta</version>
+    <version>0.0.2-beta</version>
     <packaging>jar</packaging>
 
     <name>idaas-java-akless-tencent-adapter</name>
@@ -37,11 +37,30 @@
         <developerConnection>https://github.com/cloud-idaas</developerConnection>
     </scm>
 
+    <build>
+        <resources>
+            <resource>
+                <directory>src/main/resources</directory>
+                <filtering>true</filtering>
+                <includes>
+                    <include>com/cloud_idaas/adapter/tencentcloud/pam/version.properties</include>
+                </includes>
+            </resource>
+            <resource>
+                <directory>src/main/resources</directory>
+                <filtering>false</filtering>
+                <excludes>
+                    <exclude>com/cloud_idaas/adapter/tencentcloud/pam/version.properties</exclude>
+                </excludes>
+            </resource>
+        </resources>
+    </build>
+
     <dependencies>
         <dependency>
             <groupId>com.cloud-idaas</groupId>
             <artifactId>idaas-java-core-sdk</artifactId>
-            <version>0.0.6-beta</version>
+            <version>0.0.9-beta</version>
         </dependency>
         <dependency>
             <groupId>com.tencentcloudapi</groupId>
@@ -53,6 +72,7 @@
             <artifactId>cos_api</artifactId>
             <version>5.6.269</version>
         </dependency>
+        <!-- Keep the existing direct dependency for consumers relying on Maven nearest-version resolution. -->
         <dependency>
             <groupId>com.google.code.gson</groupId>
             <artifactId>gson</artifactId>

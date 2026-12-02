@@ -3,17 +3,23 @@ package com.cloud_idaas.adapter.tencentcloud.pam;
 import com.cloud_idaas.adapter.tencentcloud.domain.constants.CredentialConstants;
 import com.cloud_idaas.adapter.tencentcloud.domain.constants.RequestConstants;
 import com.cloud_idaas.core.cache.RefreshResult;
+import com.cloud_idaas.core.cache.StaleValueBehavior;
+import com.cloud_idaas.core.config.HttpConfiguration;
+import com.cloud_idaas.core.config.UserAgentConfig;
+import com.cloud_idaas.core.config.UserAgentContext;
 import com.cloud_idaas.core.domain.constants.HttpConstants;
 import com.cloud_idaas.core.exception.CredentialException;
 import com.cloud_idaas.core.http.*;
 import com.cloud_idaas.core.implementation.AbstractRefreshedCredentialProvider;
 import com.cloud_idaas.core.provider.OidcTokenProvider;
 import com.cloud_idaas.core.util.RequestUtil;
-import com.google.gson.Gson;
+import com.cloud_idaas.core.util.CredentialJsonFields;
 import com.tencentcloudapi.common.Credential;
 import com.tencentcloudapi.common.provider.CredentialsProvider;
 
+import java.time.Duration;
 import java.time.Instant;
+import java.time.Clock;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -22,14 +28,24 @@ import java.util.Map;
 public class IDaaSPamTencentCloudCredentialsProvider
         extends AbstractRefreshedCredentialProvider<Credential>
         implements CredentialsProvider {
+    static final List<String> COMPONENTS = Collections.singletonList(UserAgentConfig.component(
+            IDaaSPamTencentCloudCredentialsProvider.class, "version.properties", "idaas-java-akless-tencent-adapter"));
 
-    private static final Gson GSON = new Gson();
 
     private final String roleArn;
     private volatile String oidcToken;
     private final OidcTokenProvider oidcTokenProvider;
-    private int connectTimeout;
-    private int readTimeout;
+    private volatile Transport transport;
+
+    private static final class Transport {
+        final HttpConfiguration configuration;
+        final HttpClient client;
+
+        Transport(HttpConfiguration configuration, HttpClient client) {
+            this.configuration = configuration;
+            this.client = client;
+        }
+    }
     private final String idaasInstanceId;
     private final String developerApiEndpoint;
     private final String developerApiPath;
@@ -46,21 +62,36 @@ public class IDaaSPamTencentCloudCredentialsProvider
         if (builder.idaasInstanceId == null || builder.idaasInstanceId.isEmpty()) {
             throw new IllegalArgumentException("idaasInstanceId cannot be empty.");
         }
-        if (builder.developerApiEndpoint == null || builder.developerApiEndpoint.isEmpty()) {
+        if (builder.developerApiEndpoint == null || builder.developerApiEndpoint.trim().isEmpty()) {
             throw new IllegalArgumentException("developerApiEndpoint cannot be empty.");
         }
 
         this.roleArn = builder.roleArn;
         this.oidcTokenProvider = builder.oidcTokenProvider;
-        this.connectTimeout = builder.connectionTimeout == null ? 5000 : builder.connectionTimeout;
-        this.readTimeout = builder.readTimeout == null ? 10000 : builder.readTimeout;
+        HttpConfiguration configuration = HttpConfiguration.copy(builder.httpConfiguration);
+        if (builder.connectionTimeout != null || builder.readTimeout != null) {
+            requireAdapterManagedTimeouts(configuration);
+        }
+        if (builder.connectionTimeout != null) configuration.setConnectTimeout(builder.connectionTimeout);
+        if (builder.readTimeout != null) configuration.setReadTimeout(builder.readTimeout);
+        this.transport = new Transport(configuration, HttpClientFactory.createClient(configuration));
         this.idaasInstanceId = builder.idaasInstanceId;
-        this.developerApiEndpoint = builder.developerApiEndpoint;
+        String endpoint = builder.developerApiEndpoint.trim().replaceAll("/+$", "");
+        this.developerApiEndpoint = endpoint.contains("://") ? endpoint : "https://" + endpoint;
         this.developerApiPath = String.format(RequestConstants.OBTAIN_ACCESS_CREDENTIAL_PATH, this.idaasInstanceId);
     }
 
     public static Builder builder() {
-        return new BuilderImpl();
+        return builder(new HttpConfiguration());
+    }
+
+    /** Creates an independent PAM transport using a snapshot of the supplied settings. */
+    public static Builder builder(HttpConfiguration configuration) {
+        return builder(configuration, Clock.systemUTC());
+    }
+
+    static Builder builder(HttpConfiguration configuration, Clock clock) {
+        return new BuilderImpl(configuration, clock);
     }
 
     @Override
@@ -70,43 +101,47 @@ public class IDaaSPamTencentCloudCredentialsProvider
 
     @Override
     public RefreshResult<Credential> refreshCredential() {
-        HttpClient client = HttpClientFactory.getDefaultHttpClient();
-        return getNewSessionCredentials(client);
+        Transport current = transport;
+        return getNewSessionCredentials(current.client, current.configuration);
     }
 
-    @SuppressWarnings("unchecked")
     public RefreshResult<Credential> getNewSessionCredentials(HttpClient client) {
+        return getNewSessionCredentials(client, transport.configuration);
+    }
+
+    private RefreshResult<Credential> getNewSessionCredentials(HttpClient client, HttpConfiguration configuration) {
+        return UserAgentContext.withComponents(COMPONENTS, () -> requestSessionCredentials(client, configuration));
+    }
+
+    private RefreshResult<Credential> requestSessionCredentials(HttpClient client, HttpConfiguration configuration) {
         String token = oidcTokenProvider.getOidcToken();
         this.oidcToken = token;
         Map<String, String> queries = new HashMap<>();
         queries.put(RequestConstants.CLOUD_ACCOUNT_ROLE_EXTERNAL_ID, this.roleArn);
         String url = RequestUtil.composeUrl(this.developerApiEndpoint, this.developerApiPath, queries);
         Map<String, List<String>> headers = new HashMap<>();
+        headers.put(HttpConstants.USER_AGENT, Collections.singletonList(
+                UserAgentConfig.compose(configuration, null, UserAgentContext.currentComponents())));
         headers.put(HttpConstants.AUTHORIZATION_HEADER, Collections.singletonList(HttpConstants.BEARER + HttpConstants.SPACE + token));
         HttpRequest httpRequest = new HttpRequest.Builder()
                 .httpMethod(HttpMethod.GET)
                 .url(url)
                 .headers(headers)
+                .redactErrorBody(true)
                 .build();
-        HttpResponse httpResponse = client.send(httpRequest);
-        Map<String, Object> map = GSON.fromJson(httpResponse.getBody(), Map.class);
-        if (null == map || !map.containsKey(CredentialConstants.CLOUD_ACCOUNT_ROLE_ACCESS_CREDENTIAL)) {
-            throw new CredentialException(String.format("Error retrieving credentials from PAM result: %s.", httpResponse.getBody()));
+        HttpClient checkedClient = HttpClientFactory.forProvider(java.util.Objects.requireNonNull(client, "client"));
+        HttpResponse httpResponse = checkedClient.send(httpRequest);
+        CredentialJsonFields.PamStsCredential stsResult = CredentialJsonFields.readPamSts(httpResponse.getBody(),
+                CredentialConstants.TENCENT_CLOUD_STS_TOKEN,
+                CredentialConstants.TENCENT_CLOUD_SECRET_ID, CredentialConstants.TENCENT_CLOUD_SECRET_KEY,
+                CredentialConstants.TENCENT_CLOUD_TOKEN);
+        long expirationMillis = stsResult.getExpirationMillis();
+        long now = clock.millis();
+        if (expirationMillis <= now) {
+            throw new CredentialException("ExpiredPamCredential", "PAM returned an expired credential.");
         }
-        Map<String, Object> result = (Map<String, Object>) map.get(CredentialConstants.CLOUD_ACCOUNT_ROLE_ACCESS_CREDENTIAL);
-        if (null == result || !result.containsKey(CredentialConstants.TENCENT_CLOUD_STS_TOKEN)) {
-            throw new CredentialException(String.format("Error retrieving credentials from PAM result: %s.", httpResponse.getBody()));
-        }
-        Map<String, String> stsResult = (Map<String, String>) result.get(CredentialConstants.TENCENT_CLOUD_STS_TOKEN);
-        if (null == stsResult || !stsResult.containsKey(CredentialConstants.TENCENT_CLOUD_SECRET_ID) ||
-                !stsResult.containsKey(CredentialConstants.TENCENT_CLOUD_SECRET_KEY) ||
-                !stsResult.containsKey(CredentialConstants.TENCENT_CLOUD_TOKEN)) {
-            throw new CredentialException(String.format("Error retrieving credentials from PAM result: %s.", httpResponse.getBody()));
-        }
-        long expirationMillis = RequestUtil.getUTCDate(stsResult.get(CredentialConstants.TENCENT_CLOUD_EXPIRATION)).getTime();
-        long expirationSecs = expirationMillis / 1000;
-        long nowSecs = System.currentTimeMillis() / 1000;
-        long expiresIn = expirationSecs - nowSecs;
+        Instant expiry = Instant.ofEpochMilli(expirationMillis);
+        Duration remaining = Duration.between(Instant.ofEpochMilli(now), expiry);
 
         Credential credential = new Credential(
                 stsResult.get(CredentialConstants.TENCENT_CLOUD_SECRET_ID),
@@ -114,10 +149,11 @@ public class IDaaSPamTencentCloudCredentialsProvider
                 stsResult.get(CredentialConstants.TENCENT_CLOUD_TOKEN)
         );
 
-        Instant staleTime = Instant.ofEpochSecond(expirationSecs - expiresIn / 5);
-        Instant prefetchTime = Instant.ofEpochSecond(expirationSecs - expiresIn / 3);
+        Instant staleTime = expiry.minus(remaining.dividedBy(5));
+        Instant prefetchTime = expiry.minus(remaining.dividedBy(3));
 
         return RefreshResult.builder(credential)
+                .expiresAt(expiry)
                 .staleTime(staleTime)
                 .prefetchTime(prefetchTime)
                 .build();
@@ -135,21 +171,43 @@ public class IDaaSPamTencentCloudCredentialsProvider
         return oidcTokenProvider;
     }
 
+    /** Returns the configuration snapshot's connect timeout; an injected client owns its socket settings. */
     public int getConnectTimeout() {
-        return connectTimeout;
+        return transport.configuration.getConnectTimeout();
     }
 
-    public void setConnectTimeout(int connectTimeout) {
-        this.connectTimeout = connectTimeout;
+    /** Updates the adapter-owned transport. Configure an injected HTTP client directly. */
+    public synchronized void setConnectTimeout(int connectTimeout) {
+        applyTimeouts(connectTimeout, getReadTimeout());
     }
 
+    /** Returns the configuration snapshot's read timeout; an injected client owns its socket settings. */
     public int getReadTimeout() {
-        return readTimeout;
+        return transport.configuration.getReadTimeout();
     }
 
-    public void setReadTimeout(int readTimeout) {
-        this.readTimeout = readTimeout;
+    /** Updates the adapter-owned transport. Configure an injected HTTP client directly. */
+    public synchronized void setReadTimeout(int readTimeout) {
+        applyTimeouts(getConnectTimeout(), readTimeout);
     }
+
+    private void applyTimeouts(int connectTimeout, int readTimeout) {
+        Transport current = transport;
+        requireAdapterManagedTimeouts(current.configuration);
+        HttpConfiguration updated = HttpConfiguration.copy(current.configuration);
+        updated.setConnectTimeout(connectTimeout);
+        updated.setReadTimeout(readTimeout);
+        // Core derives the new timeouts from the owned client, sharing its pool and dispatcher.
+        HttpClient client = ((DefaultOKHttpClientImp) current.client).withTimeouts(connectTimeout, readTimeout);
+        transport = new Transport(updated, client);
+    }
+
+    private static void requireAdapterManagedTimeouts(HttpConfiguration configuration) {
+        if (configuration.getHttpClient() != null) {
+            throw new UnsupportedOperationException("Configure timeouts directly on the injected HTTP client.");
+        }
+    }
+
     public String getIdaasInstanceId() {
         return idaasInstanceId;
     }
@@ -161,6 +219,14 @@ public class IDaaSPamTencentCloudCredentialsProvider
     public interface Builder
             extends AbstractRefreshedCredentialProvider.Builder<IDaaSPamTencentCloudCredentialsProvider, Builder> {
 
+        /**
+         * Configures fallback on SDK builders. Previously compiled third-party builders
+         * retain the default implementation and may not support this option.
+         */
+        default Builder staleValueBehavior(StaleValueBehavior policy) {
+            throw new UnsupportedOperationException("This builder does not support configuring the refresh policy");
+        }
+
         Builder roleArn(String roleArn);
 
         Builder oidcTokenProvider(OidcTokenProvider oidcTokenProvider);
@@ -169,8 +235,10 @@ public class IDaaSPamTencentCloudCredentialsProvider
 
         Builder developerApiEndpoint(String developerApiEndpoint);
 
+        /** Overrides the adapter-owned transport's connect timeout. */
         Builder connectionTimeout(Integer connectionTimeout);
 
+        /** Overrides the adapter-owned transport's read timeout. */
         Builder readTimeout(Integer readTimeout);
 
         @Override
@@ -181,12 +249,25 @@ public class IDaaSPamTencentCloudCredentialsProvider
             extends AbstractRefreshedCredentialProvider.BuilderImpl<IDaaSPamTencentCloudCredentialsProvider, Builder>
             implements Builder {
 
+        private final HttpConfiguration httpConfiguration;
+
+        private BuilderImpl(HttpConfiguration configuration, Clock clock) {
+            withClock(clock);
+            staleValueBehavior(StaleValueBehavior.LENIENT);
+            this.httpConfiguration = HttpConfiguration.copy(java.util.Objects.requireNonNull(configuration, "configuration"));
+        }
+
         private String roleArn;
         private OidcTokenProvider oidcTokenProvider;
         private Integer connectionTimeout;
         private Integer readTimeout;
         private String idaasInstanceId;
         private String developerApiEndpoint;
+
+        @Override
+        public Builder staleValueBehavior(StaleValueBehavior policy) {
+            return super.staleValueBehavior(policy);
+        }
 
         @Override
         public Builder roleArn(String roleArn) {

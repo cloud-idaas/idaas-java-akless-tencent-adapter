@@ -3,7 +3,7 @@
 [![Java Version](https://img.shields.io/badge/java-8%2B-blue)](https://www.java.com/)
 [![License](https://img.shields.io/badge/license-Apache%202.0-green.svg)](LICENSE)
 [![Development Status](https://img.shields.io/badge/status-Beta-orange)](https://github.com/cloud-idaas/idaas-java-akless-tencent-adapter)
-[![Version](https://img.shields.io/badge/version-0.0.2--beta-blue)](https://github.com/cloud-idaas/idaas-java-akless-tencent-adapter)
+[![Version](https://img.shields.io/badge/version-0.0.3--beta-blue)](https://github.com/cloud-idaas/idaas-java-akless-tencent-adapter)
 
 English | [简体中文](README_zh.md)
 
@@ -20,7 +20,7 @@ Java SDK for the IDaaS (Identity as a Service) AKless Adapter — obtain STS tem
 
 - Java >= 8
 - Dependencies:
-  - idaas-java-core-sdk >= 0.0.9-beta
+  - idaas-java-core-sdk >= 0.0.10-beta
 
 ## Installation
 
@@ -30,7 +30,7 @@ Add the following dependency to your `pom.xml`:
 <dependency>
     <groupId>com.cloud-idaas</groupId>
     <artifactId>idaas-java-akless-tencent-adapter</artifactId>
-    <version>0.0.2-beta</version>
+    <version>0.0.3-beta</version>
 </dependency>
 ```
 
@@ -77,7 +77,7 @@ public class Sample {
         // 2. Create Tencent Cloud credentials provider
         IDaaSPamTencentCloudCredentialsProvider credentialsProvider =
                 IDaaSPamAklessCredentialFactory.getTencentCloudCredentialsProvider(
-                        "your-role-arn"
+                        "your-role-arn", 1800
                 );
         // 3. Get credentials
         Credential credential = credentialsProvider.getCredentials();
@@ -111,7 +111,7 @@ public class ListClsTopics {
         // Create Tencent Cloud credentials provider
         IDaaSPamTencentCloudCredentialsProvider provider =
                 IDaaSPamAklessCredentialFactory.getTencentCloudCredentialsProvider(
-                        "your-role-arn"
+                        "your-role-arn", 1800
                 );
         // Get credentials and use with Tencent Cloud SDK
         Credential credential = provider.getCredentials();
@@ -151,7 +151,7 @@ public class ListCosBuckets {
         // Create COS credentials provider
         IDaaSPamTencentCloudCOSCredentialsProvider cosProvider =
                 IDaaSPamAklessCredentialFactory.getTencentCloudCOSCredentialsProvider(
-                        "your-role-arn"
+                        "your-role-arn", 1800
                 );
         // Use with COS SDK
         ClientConfig clientConfig = new ClientConfig(new Region("ap-guangzhou"));
@@ -179,6 +179,19 @@ Factory class providing static methods to create credential providers.
 |--------|-------------|-------------|
 | `getTencentCloudCredentialsProvider(String roleArn)` | `IDaaSPamTencentCloudCredentialsProvider` | Create a Tencent Cloud credentials provider |
 | `getTencentCloudCOSCredentialsProvider(String roleArn)` | `IDaaSPamTencentCloudCOSCredentialsProvider` | Create a COS SDK credentials provider |
+
+Both factory methods accept an optional second argument, `Integer durationSeconds`. The supported range is 900–43200 seconds. Omit it or pass `null` to use the PAM default.
+
+### IDaaSPamTencentCloudCredentialsProvider.Builder
+
+Use `IDaaSPamTencentCloudCredentialsProvider.builder()` to configure STS duration and prefetch behavior.
+
+| Method | Default | Description |
+|--------|---------|-------------|
+| `durationSeconds(Integer seconds)` | Omitted | Requests 900 to 43200 seconds, subject to the cloud role's limit. Omit it or pass `null` to use the server default. |
+| `asyncCredentialUpdateEnabled(boolean enabled)` | `true` | Prefetch runs in the background by default. Pass `false` to run prefetch on the calling thread. |
+
+Refresh points use the credential's actual remaining lifetime at receipt. Prefetch starts at 2/3, and synchronous refresh starts at 4/5 if the cached credential is still current.
 
 ### Environment Variables
 

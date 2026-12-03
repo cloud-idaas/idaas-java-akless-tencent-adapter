@@ -33,6 +33,7 @@ public class IDaaSPamTencentCloudCredentialsProvider
 
 
     private final String roleArn;
+    private final Integer durationSeconds;
     private volatile String oidcToken;
     private final OidcTokenProvider oidcTokenProvider;
     private volatile Transport transport;
@@ -53,9 +54,7 @@ public class IDaaSPamTencentCloudCredentialsProvider
     private IDaaSPamTencentCloudCredentialsProvider(BuilderImpl builder) {
         super(builder);
 
-        if (builder.roleArn == null || builder.roleArn.isEmpty()) {
-            throw new IllegalArgumentException("roleArn cannot be empty.");
-        }
+        validateRoleArn(builder.roleArn);
         if (builder.oidcTokenProvider == null) {
             throw new IllegalArgumentException("credentialProvider cannot be null.");
         }
@@ -67,6 +66,8 @@ public class IDaaSPamTencentCloudCredentialsProvider
         }
 
         this.roleArn = builder.roleArn;
+        this.durationSeconds = builder.durationSeconds;
+        validateDurationSeconds(durationSeconds);
         this.oidcTokenProvider = builder.oidcTokenProvider;
         HttpConfiguration configuration = HttpConfiguration.copy(builder.httpConfiguration);
         if (builder.connectionTimeout != null || builder.readTimeout != null) {
@@ -79,6 +80,18 @@ public class IDaaSPamTencentCloudCredentialsProvider
         String endpoint = builder.developerApiEndpoint.trim().replaceAll("/+$", "");
         this.developerApiEndpoint = endpoint.contains("://") ? endpoint : "https://" + endpoint;
         this.developerApiPath = String.format(RequestConstants.OBTAIN_ACCESS_CREDENTIAL_PATH, this.idaasInstanceId);
+    }
+
+    static void validateRoleArn(String roleArn) {
+        if (roleArn == null || roleArn.isEmpty()) {
+            throw new IllegalArgumentException("roleArn cannot be empty.");
+        }
+    }
+
+    static void validateDurationSeconds(Integer durationSeconds) {
+        if (durationSeconds != null && (durationSeconds < 900 || durationSeconds > 43200)) {
+            throw new IllegalArgumentException("durationSeconds must be between 900 and 43200 inclusive.");
+        }
     }
 
     public static Builder builder() {
@@ -118,6 +131,9 @@ public class IDaaSPamTencentCloudCredentialsProvider
         this.oidcToken = token;
         Map<String, String> queries = new HashMap<>();
         queries.put(RequestConstants.CLOUD_ACCOUNT_ROLE_EXTERNAL_ID, this.roleArn);
+        if (durationSeconds != null) {
+            queries.put(RequestConstants.DURATION_SECONDS, durationSeconds.toString());
+        }
         String url = RequestUtil.composeUrl(this.developerApiEndpoint, this.developerApiPath, queries);
         Map<String, List<String>> headers = new HashMap<>();
         headers.put(HttpConstants.USER_AGENT, Collections.singletonList(
@@ -154,6 +170,7 @@ public class IDaaSPamTencentCloudCredentialsProvider
 
         return RefreshResult.builder(credential)
                 .expiresAt(expiry)
+                .preserveRefreshTimes()
                 .staleTime(staleTime)
                 .prefetchTime(prefetchTime)
                 .build();
@@ -229,6 +246,11 @@ public class IDaaSPamTencentCloudCredentialsProvider
 
         Builder roleArn(String roleArn);
 
+        /** Requests 900 to 43200 seconds, subject to the cloud role's limit. Null uses the server default. */
+        default Builder durationSeconds(Integer durationSeconds) {
+            throw new UnsupportedOperationException("This builder does not support configuring durationSeconds");
+        }
+
         Builder oidcTokenProvider(OidcTokenProvider oidcTokenProvider);
 
         Builder idaasInstanceId(String idaasInstanceId);
@@ -252,12 +274,14 @@ public class IDaaSPamTencentCloudCredentialsProvider
         private final HttpConfiguration httpConfiguration;
 
         private BuilderImpl(HttpConfiguration configuration, Clock clock) {
+            asyncCredentialUpdateEnabled(true);
             withClock(clock);
             staleValueBehavior(StaleValueBehavior.LENIENT);
             this.httpConfiguration = HttpConfiguration.copy(java.util.Objects.requireNonNull(configuration, "configuration"));
         }
 
         private String roleArn;
+        private Integer durationSeconds;
         private OidcTokenProvider oidcTokenProvider;
         private Integer connectionTimeout;
         private Integer readTimeout;
@@ -267,6 +291,12 @@ public class IDaaSPamTencentCloudCredentialsProvider
         @Override
         public Builder staleValueBehavior(StaleValueBehavior policy) {
             return super.staleValueBehavior(policy);
+        }
+
+        @Override
+        public Builder durationSeconds(Integer durationSeconds) {
+            this.durationSeconds = durationSeconds;
+            return this;
         }
 
         @Override

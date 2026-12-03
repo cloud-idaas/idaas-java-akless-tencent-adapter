@@ -39,9 +39,93 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.*;
 
 public class PamTransportTest {
-    private static final String COMPONENT = "idaas-java-akless-tencent-adapter/0.0.2-beta";
+    private static final String COMPONENT = "idaas-java-akless-tencent-adapter/0.0.3-beta";
     private static final String STS_RESPONSE = "{\"cloudAccountRoleAccessCredential\":{\"tencentCloudStsToken\":{\"tmpSecretId\":\"sample\",\"tmpSecretKey\":\"sample\",\"token\":\"sample\",\"expiration\":\"2099-01-01T00:00:00Z\"}}}";
     private static final String JWT = "eyJhbGciOiJub25lIn0.eyJleHAiOjQxMDI0NDQ4MDB9.";
+
+    private static IDaaSPamTencentCloudCredentialsProvider.Builder durationBuilder(AtomicReference<String> query) {
+        HttpConfiguration http = new HttpConfiguration();
+        http.setHttpClient(request -> {
+            query.set(java.net.URI.create(request.getUrl()).getRawQuery());
+            return new HttpResponse(200, STS_RESPONSE);
+        });
+        return IDaaSPamTencentCloudCredentialsProvider.builder(http).roleArn("role").idaasInstanceId("fixture")
+                .developerApiEndpoint("example.invalid").oidcTokenProvider(() -> "fixture");
+    }
+
+    @Test
+    void durationIsOnlySentWhenConfigured() {
+        AtomicReference<String> query = new AtomicReference<>();
+        IDaaSPamTencentCloudCredentialsProvider.Builder builder = durationBuilder(query);
+        builder.build().refreshCredential();
+        assertEquals("cloudAccountRoleExternalId=role", query.get());
+        for (int seconds : new int[]{900, 3600, 43200}) {
+            builder.durationSeconds(seconds).build().refreshCredential();
+            assertTrue(java.util.Arrays.asList(query.get().split("&")).contains("durationSeconds=" + seconds));
+        }
+        builder.durationSeconds(null).build().refreshCredential();
+        assertEquals("cloudAccountRoleExternalId=role", query.get());
+    }
+
+    @Test
+    void prefetchRunsOffCallerAndStaleRefreshRunsOnCaller() throws Exception {
+        verifyRefreshThreads(true);
+    }
+
+    @Test
+    void explicitBlockingPrefetchRunsOnCaller() throws Exception {
+        verifyRefreshThreads(false);
+    }
+
+    private void verifyRefreshThreads(boolean useDefaultStrategy) throws Exception {
+        Instant start = Instant.parse("2098-12-31T12:00:00Z");
+        AtomicReference<Instant> now = new AtomicReference<>(start);
+        Clock clock = new Clock() {
+            public Instant instant() { return now.get(); }
+            public ZoneId getZone() { return java.time.ZoneOffset.UTC; }
+            public Clock withZone(ZoneId zone) { return this; }
+        };
+        java.util.concurrent.CountDownLatch prefetched = new java.util.concurrent.CountDownLatch(1);
+        AtomicReference<Thread> refreshThread = new AtomicReference<>();
+        AtomicInteger attempts = new AtomicInteger();
+        HttpConfiguration http = new HttpConfiguration();
+        http.setHttpClient(request -> {
+            if (attempts.incrementAndGet() == 1) return new HttpResponse(200, STS_RESPONSE);
+            refreshThread.set(Thread.currentThread());
+            prefetched.countDown();
+            return new HttpResponse(503, "");
+        });
+        IDaaSPamTencentCloudCredentialsProvider.Builder builder = IDaaSPamTencentCloudCredentialsProvider.builder(http, clock)
+                .durationSeconds(900).roleArn("role").idaasInstanceId("instance")
+                .developerApiEndpoint("example.invalid").oidcTokenProvider(() -> "fixture");
+        if (!useDefaultStrategy) builder.asyncCredentialUpdateEnabled(false);
+        IDaaSPamTencentCloudCredentialsProvider provider = builder.build();
+        Object original = provider.getCredentials();
+        now.set(start.plusSeconds(8 * 3600 - 1));
+        assertSame(original, provider.getCredentials());
+        assertEquals(1, attempts.get());
+        // The PAM response has 12 hours left. Allow the cache's bounded jitter past the 2/3 point.
+        now.set(start.plusSeconds(8 * 3600));
+        assertSame(original, provider.getCredentials());
+        assertTrue(prefetched.await(5, java.util.concurrent.TimeUnit.SECONDS));
+        if (useDefaultStrategy) {
+            assertNotSame(Thread.currentThread(), refreshThread.get());
+        } else {
+            assertSame(Thread.currentThread(), refreshThread.get());
+        }
+        // At 4/5, a failed synchronous refresh may still reuse the unexpired STS.
+        now.set(start.plusSeconds(12 * 3600 * 4 / 5));
+        assertSame(original, provider.getCredentials());
+        assertSame(Thread.currentThread(), refreshThread.get());
+        assertEquals(3, attempts.get());
+    }
+
+    @Test
+    void rejectsDurationsOutsideTheEiamRange() {
+        IDaaSPamTencentCloudCredentialsProvider.Builder builder = durationBuilder(new AtomicReference<>());
+        assertThrows(IllegalArgumentException.class, () -> builder.durationSeconds(899).build());
+        assertThrows(IllegalArgumentException.class, () -> builder.durationSeconds(43201).build());
+    }
 
     @Test
     void missingOrUnfilteredVersionFallsBackWithoutBlockingAuthentication() {
@@ -94,7 +178,7 @@ public class PamTransportTest {
             assertEquals(Collections.singletonList("Bearer test-assertion"), captured.get().get("Authorization"));
             List<String> ua = captured.get().get("User-Agent");
             assertEquals(1, ua.size());
-            assertTrue(ua.get(0).contains("idaas-java-core-sdk/0.0.9-beta"));
+            assertTrue(ua.get(0).contains("idaas-java-core-sdk/0.0.10-beta"));
             assertTrue(ua.get(0).contains("test-wrapper/1"));
             assertTrue(ua.get(0).contains("app/wire"));
             assertFalse(ua.get(0).contains("hostname/"));
@@ -103,6 +187,51 @@ public class PamTransportTest {
             assertTrue(UserAgentContext.currentComponents().isEmpty());
         } finally {
             server.stop(0);
+        }
+    }
+
+    @Test
+    void factoryRejectsInvalidArgumentsBeforeCoreInitialization() {
+        IDaaSCredentialProviderFactory.reset();
+        IllegalArgumentException role = assertThrows(IllegalArgumentException.class,
+                () -> IDaaSPamAklessCredentialFactory.getTencentCloudCredentialsProvider("", 1800));
+        assertEquals("roleArn cannot be empty.", role.getMessage());
+        IllegalArgumentException duration = assertThrows(IllegalArgumentException.class,
+                () -> IDaaSPamAklessCredentialFactory.getTencentCloudCOSCredentialsProvider("role", 899));
+        assertEquals("durationSeconds must be between 900 and 43200 inclusive.", duration.getMessage());
+    }
+
+    @Test
+    void factorySendsDurationOnlyForExplicitRequests(@TempDir Path directory) throws Exception {
+        Path assertion = Files.write(directory.resolve("token"), JWT.getBytes(StandardCharsets.UTF_8));
+        List<String> pamQueries = new ArrayList<>();
+        HttpConfiguration http = new HttpConfiguration();
+        http.setHttpClient(request -> {
+            if (request.getUrl().endsWith("/token")) {
+                return new HttpResponse(200, "{\"access_token\":\"fixture\",\"token_type\":\"Bearer\",\"expires_in\":3600}");
+            }
+            pamQueries.add(java.net.URI.create(request.getUrl()).getRawQuery());
+            return new HttpResponse(200, STS_RESPONSE);
+        });
+        IDaaSCredentialProviderFactory.reset();
+        try {
+            IDaaSCredentialProviderFactory.configure(config(assertion, http));
+            IDaaSPamAklessCredentialFactory.getTencentCloudCredentialsProvider("role").getCredentials();
+            IDaaSPamAklessCredentialFactory.getTencentCloudCOSCredentialsProvider("role").getCredentials();
+            IDaaSPamAklessCredentialFactory.getTencentCloudCredentialsProvider("role", 1800).getCredentials();
+            IDaaSPamAklessCredentialFactory.getTencentCloudCOSCredentialsProvider("role", 1800).getCredentials();
+            assertThrows(IllegalArgumentException.class,
+                    () -> IDaaSPamAklessCredentialFactory.getTencentCloudCOSCredentialsProvider("role", 43201));
+
+            assertEquals(4, pamQueries.size());
+            for (String query : pamQueries.subList(0, 2)) {
+                assertEquals("cloudAccountRoleExternalId=role", query);
+            }
+            for (String query : pamQueries.subList(2, 4)) {
+                assertTrue(java.util.Arrays.asList(query.split("&")).contains("durationSeconds=1800"));
+            }
+        } finally {
+            IDaaSCredentialProviderFactory.reset();
         }
     }
 

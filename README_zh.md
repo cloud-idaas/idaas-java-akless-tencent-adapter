@@ -3,7 +3,7 @@
 [![Java Version](https://img.shields.io/badge/java-8%2B-blue)](https://www.java.com/)
 [![License](https://img.shields.io/badge/license-Apache%202.0-green.svg)](LICENSE)
 [![Development Status](https://img.shields.io/badge/status-Beta-orange)](https://github.com/cloud-idaas/idaas-java-akless-tencent-adapter)
-[![Version](https://img.shields.io/badge/version-0.0.2--beta-blue)](https://github.com/cloud-idaas/idaas-java-akless-tencent-adapter)
+[![Version](https://img.shields.io/badge/version-0.0.3--beta-blue)](https://github.com/cloud-idaas/idaas-java-akless-tencent-adapter)
 
 简体中文 | [English](README.md)
 
@@ -20,7 +20,7 @@ IDaaS（身份即服务）AKless 适配器的 Java SDK —— 通过 IDaaS PAM�
 
 - Java >= 8
 - 依赖：
-  - idaas-java-core-sdk >= 0.0.9-beta
+  - idaas-java-core-sdk >= 0.0.10-beta
 
 ## 安装
 
@@ -30,7 +30,7 @@ IDaaS（身份即服务）AKless 适配器的 Java SDK —— 通过 IDaaS PAM�
 <dependency>
     <groupId>com.cloud-idaas</groupId>
     <artifactId>idaas-java-akless-tencent-adapter</artifactId>
-    <version>0.0.2-beta</version>
+    <version>0.0.3-beta</version>
 </dependency>
 ```
 
@@ -79,7 +79,7 @@ public class Sample {
         // 2. 创建腾讯云凭证提供器
         IDaaSPamTencentCloudCredentialsProvider credentialsProvider =
                 IDaaSPamAklessCredentialFactory.getTencentCloudCredentialsProvider(
-                        "your-role-arn"
+                        "your-role-arn", 1800
                 );
         // 3. 获取凭证
         Credential credential = credentialsProvider.getCredentials();
@@ -113,7 +113,7 @@ public class ListClsTopics {
         // 创建腾讯云凭证提供器
         IDaaSPamTencentCloudCredentialsProvider provider =
                 IDaaSPamAklessCredentialFactory.getTencentCloudCredentialsProvider(
-                        "your-role-arn"
+                        "your-role-arn", 1800
                 );
         // 获取凭证并配合腾讯云 SDK 使用
         Credential credential = provider.getCredentials();
@@ -153,7 +153,7 @@ public class ListCosBuckets {
         // 创建 COS 凭证提供器
         IDaaSPamTencentCloudCOSCredentialsProvider cosProvider =
                 IDaaSPamAklessCredentialFactory.getTencentCloudCOSCredentialsProvider(
-                        "your-role-arn"
+                        "your-role-arn", 1800
                 );
         // 配合 COS SDK 使用
         ClientConfig clientConfig = new ClientConfig(new Region("ap-guangzhou"));
@@ -181,6 +181,19 @@ public class ListCosBuckets {
 |------|----------|------|
 | `getTencentCloudCredentialsProvider(String roleArn)` | `IDaaSPamTencentCloudCredentialsProvider` | 创建腾讯云凭证提供器 |
 | `getTencentCloudCOSCredentialsProvider(String roleArn)` | `IDaaSPamTencentCloudCOSCredentialsProvider` | 创建 COS SDK 凭证提供器 |
+
+两个工厂方法都支持可选的第二个参数 `Integer durationSeconds`，范围为 900–43200 秒。省略或传 `null` 时使用 PAM 默认值。
+
+### IDaaSPamTencentCloudCredentialsProvider.Builder
+
+通过 `IDaaSPamTencentCloudCredentialsProvider.builder()` 配置 STS 有效期和预取行为。
+
+| 方法 | 默认值 | 说明 |
+|------|--------|------|
+| `durationSeconds(Integer seconds)` | 省略 | 请求 900 至 43200 秒有效期，实际受云角色限制。省略或传入 `null` 时使用服务端默认值。 |
+| `asyncCredentialUpdateEnabled(boolean enabled)` | `true` | 默认在后台预取。设为 `false` 时，预取在调用线程执行。 |
+
+刷新点按 SDK 收到凭证时的实际剩余寿命计算。经过 2/3 时开始预取，经过 4/5 时若缓存尚未更新，则同步刷新。
 
 ### 环境变量
 

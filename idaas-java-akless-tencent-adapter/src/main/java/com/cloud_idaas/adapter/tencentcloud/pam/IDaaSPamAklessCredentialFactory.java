@@ -7,6 +7,21 @@ import com.cloud_idaas.core.factory.IDaaSCredentialProviderFactory;
 public class IDaaSPamAklessCredentialFactory {
 
     public static IDaaSPamTencentCloudCredentialsProvider getTencentCloudCredentialsProvider(String roleArn) {
+        return getTencentCloudCredentialsProvider(roleArn, null);
+    }
+
+    /**
+     * Creates a provider with an optional STS duration.
+     *
+     * @param roleArn cloud role ARN
+     * @param durationSeconds requested duration from 900 to 43200 seconds, or null for the PAM default
+     * @return credentials provider for the specified role
+     * @throws IllegalArgumentException if the role is empty or the duration is out of range
+     */
+    public static IDaaSPamTencentCloudCredentialsProvider getTencentCloudCredentialsProvider(
+            String roleArn, Integer durationSeconds) {
+        IDaaSPamTencentCloudCredentialsProvider.validateRoleArn(roleArn);
+        IDaaSPamTencentCloudCredentialsProvider.validateDurationSeconds(durationSeconds);
         // Both capturing the default scope and resolving its provider can initiate authentication.
         return UserAgentContext.withComponents(IDaaSPamTencentCloudCredentialsProvider.COMPONENTS, () -> {
             IDaaSCredentialProviderFactory.RequestContext context =
@@ -18,11 +33,26 @@ public class IDaaSPamAklessCredentialFactory {
                     .developerApiEndpoint(context.getDeveloperApiEndpoint())
                     .idaasInstanceId(context.getIdaasInstanceId())
                     .roleArn(roleArn)
+                    .durationSeconds(durationSeconds)
                     .build();
         });
     }
 
     public static IDaaSPamTencentCloudCOSCredentialsProvider getTencentCloudCOSCredentialsProvider(String roleArn) {
-        return new IDaaSPamTencentCloudCOSCredentialsProvider(getTencentCloudCredentialsProvider(roleArn));
+        return getTencentCloudCOSCredentialsProvider(roleArn, null);
+    }
+
+    /**
+     * Creates a COS provider with an optional STS duration.
+     *
+     * @param roleArn cloud role ARN
+     * @param durationSeconds requested duration from 900 to 43200 seconds, or null for the PAM default
+     * @return COS credentials provider for the specified role
+     * @throws IllegalArgumentException if the role is empty or the duration is out of range
+     */
+    public static IDaaSPamTencentCloudCOSCredentialsProvider getTencentCloudCOSCredentialsProvider(
+            String roleArn, Integer durationSeconds) {
+        return new IDaaSPamTencentCloudCOSCredentialsProvider(
+                getTencentCloudCredentialsProvider(roleArn, durationSeconds));
     }
 }

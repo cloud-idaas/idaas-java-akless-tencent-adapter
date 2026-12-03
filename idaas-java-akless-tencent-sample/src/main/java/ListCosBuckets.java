@@ -16,8 +16,9 @@ public class ListCosBuckets {
 
         // 2. Create TencentCloud COS credential provider via factory
         //    roleArn: the Cloud Account Role external identifier configured in IDaaS
+        // Request 1800 seconds. Omit the duration to use the PAM default.
         IDaaSPamTencentCloudCOSCredentialsProvider credentialsProvider =
-                IDaaSPamAklessCredentialFactory.getTencentCloudCOSCredentialsProvider("your-role-arn");
+                IDaaSPamAklessCredentialFactory.getTencentCloudCOSCredentialsProvider("your-role-arn", 1800);
 
         // 3. Create TencentCloud COS client via credential provider
         ClientConfig clientConfig = new ClientConfig(new Region("ap-guangzhou"));

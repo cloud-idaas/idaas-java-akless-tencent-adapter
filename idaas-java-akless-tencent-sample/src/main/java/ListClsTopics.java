@@ -17,8 +17,10 @@ public class ListClsTopics {
 
         // 2. Create TencentCloud credential via factory
         //    roleArn: the Cloud Account Role external identifier configured in IDaaS
+        // Request 1800 seconds. Omit the duration to use the PAM default.
         IDaaSPamTencentCloudCredentialsProvider provider =
-                IDaaSPamAklessCredentialFactory.getTencentCloudCredentialsProvider("your-role-arn");
+                IDaaSPamAklessCredentialFactory.getTencentCloudCredentialsProvider("your-role-arn", 1800);
+        // This one-shot client uses a snapshot. Fetch fresh credentials for later requests.
         Credential credential = provider.getCredentials();
 
         // 3. Use TencentCloud credential to create TencentCloud client

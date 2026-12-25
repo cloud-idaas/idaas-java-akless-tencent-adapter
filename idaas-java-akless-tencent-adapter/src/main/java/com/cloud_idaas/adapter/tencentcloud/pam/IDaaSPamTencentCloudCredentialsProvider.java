@@ -6,7 +6,6 @@ import com.cloud_idaas.core.cache.RefreshResult;
 import com.cloud_idaas.core.cache.StaleValueBehavior;
 import com.cloud_idaas.core.config.HttpConfiguration;
 import com.cloud_idaas.core.config.UserAgentConfig;
-import com.cloud_idaas.core.config.UserAgentContext;
 import com.cloud_idaas.core.domain.constants.HttpConstants;
 import com.cloud_idaas.core.exception.CredentialException;
 import com.cloud_idaas.core.http.*;
@@ -27,9 +26,15 @@ import java.util.Map;
 
 public class IDaaSPamTencentCloudCredentialsProvider
         extends AbstractRefreshedCredentialProvider<Credential>
-        implements CredentialsProvider {
-    static final List<String> COMPONENTS = Collections.singletonList(UserAgentConfig.component(
-            IDaaSPamTencentCloudCredentialsProvider.class, "version.properties", "idaas-java-akless-tencent-adapter"));
+        implements CredentialsProvider, AutoCloseable {
+
+    /** Release the adapter's managed HTTP pool, leaving injected clients untouched. */
+    @Override public void close() {
+        HttpClientFactory.closeOwnedClient(transport.client);
+    }
+    static final String COMPONENT = UserAgentConfig.component(
+            IDaaSPamTencentCloudCredentialsProvider.class, "version.properties", "idaas-java-akless-tencent-adapter");
+    static final List<String> COMPONENTS = Collections.singletonList(COMPONENT);
 
 
     private final String roleArn;
@@ -123,12 +128,21 @@ public class IDaaSPamTencentCloudCredentialsProvider
     }
 
     private RefreshResult<Credential> getNewSessionCredentials(HttpClient client, HttpConfiguration configuration) {
-        return UserAgentContext.withComponents(COMPONENTS, () -> requestSessionCredentials(client, configuration));
+        String token = oidcTokenProvider.getOidcToken();
+        RefreshResult<Credential> result = requestSessionCredentials(client, configuration, token);
+        oidcToken = token;
+        return result;
     }
 
-    private RefreshResult<Credential> requestSessionCredentials(HttpClient client, HttpConfiguration configuration) {
+    @Override
+    protected RefreshResult<Credential> refreshForCache() {
+        Transport current = transport;
         String token = oidcTokenProvider.getOidcToken();
-        this.oidcToken = token;
+        return requestSessionCredentials(current.client, current.configuration, token)
+                .withCommitAction(() -> oidcToken = token);
+    }
+
+    private RefreshResult<Credential> requestSessionCredentials(HttpClient client, HttpConfiguration configuration, String token) {
         Map<String, String> queries = new HashMap<>();
         queries.put(RequestConstants.CLOUD_ACCOUNT_ROLE_EXTERNAL_ID, this.roleArn);
         if (durationSeconds != null) {
@@ -137,13 +151,12 @@ public class IDaaSPamTencentCloudCredentialsProvider
         String url = RequestUtil.composeUrl(this.developerApiEndpoint, this.developerApiPath, queries);
         Map<String, List<String>> headers = new HashMap<>();
         headers.put(HttpConstants.USER_AGENT, Collections.singletonList(
-                UserAgentConfig.compose(configuration, null, UserAgentContext.currentComponents())));
+                UserAgentConfig.compose(configuration, COMPONENT)));
         headers.put(HttpConstants.AUTHORIZATION_HEADER, Collections.singletonList(HttpConstants.BEARER + HttpConstants.SPACE + token));
         HttpRequest httpRequest = new HttpRequest.Builder()
                 .httpMethod(HttpMethod.GET)
                 .url(url)
                 .headers(headers)
-                .redactErrorBody(true)
                 .build();
         HttpClient checkedClient = HttpClientFactory.forProvider(java.util.Objects.requireNonNull(client, "client"));
         HttpResponse httpResponse = checkedClient.send(httpRequest);
@@ -277,6 +290,7 @@ public class IDaaSPamTencentCloudCredentialsProvider
             asyncCredentialUpdateEnabled(true);
             withClock(clock);
             staleValueBehavior(StaleValueBehavior.LENIENT);
+            coldStartThrottlingRetryEnabled(true);
             this.httpConfiguration = HttpConfiguration.copy(java.util.Objects.requireNonNull(configuration, "configuration"));
         }
 

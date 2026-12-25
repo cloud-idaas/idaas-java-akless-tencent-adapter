@@ -3,11 +3,17 @@
 [![Java Version](https://img.shields.io/badge/java-8%2B-blue)](https://www.java.com/)
 [![License](https://img.shields.io/badge/license-Apache%202.0-green.svg)](LICENSE)
 [![Development Status](https://img.shields.io/badge/status-Beta-orange)](https://github.com/cloud-idaas/idaas-java-akless-tencent-adapter)
-[![Version](https://img.shields.io/badge/version-0.0.3--beta-blue)](https://github.com/cloud-idaas/idaas-java-akless-tencent-adapter)
+[![Version](https://img.shields.io/badge/version-0.0.4--beta-blue)](https://github.com/cloud-idaas/idaas-java-akless-tencent-adapter)
 
 English | [简体中文](README_zh.md)
 
 Java SDK for the IDaaS (Identity as a Service) AKless Adapter — obtain STS temporary credentials through IDaaS PAM (Privileged Access Management) to access Tencent Cloud services without SecretKey.
+
+## HTTPS proxy
+
+Call `close()` on the PAM credentials provider after use. Only its SDK-managed HTTP pool is released. Injected HTTP clients remain caller-owned.
+
+The factory retains the Core proxy snapshot for IDaaS STS requests. Use the provider builder with an explicit `HttpConfiguration` to select a different route. Cloud service clients use their own transport settings.
 
 ## Features
 
@@ -20,7 +26,7 @@ Java SDK for the IDaaS (Identity as a Service) AKless Adapter — obtain STS tem
 
 - Java >= 8
 - Dependencies:
-  - idaas-java-core-sdk >= 0.0.10-beta
+  - idaas-java-core-sdk >= 0.1.0-beta
 
 ## Installation
 
@@ -30,7 +36,7 @@ Add the following dependency to your `pom.xml`:
 <dependency>
     <groupId>com.cloud-idaas</groupId>
     <artifactId>idaas-java-akless-tencent-adapter</artifactId>
-    <version>0.0.3-beta</version>
+    <version>0.1.0-beta</version>
 </dependency>
 ```
 
@@ -140,6 +146,7 @@ import com.qcloud.cos.ClientConfig;
 import com.qcloud.cos.auth.COSCredentialsProvider;
 import com.qcloud.cos.model.Bucket;
 import com.qcloud.cos.region.Region;
+import java.util.List;
 import com.cloud_idaas.core.factory.IDaaSCredentialProviderFactory;
 import com.cloud_idaas.adapter.tencentcloud.pam.IDaaSPamAklessCredentialFactory;
 import com.cloud_idaas.adapter.tencentcloud.pam.IDaaSPamTencentCloudCOSCredentialsProvider;
@@ -198,6 +205,18 @@ Refresh points use the credential's actual remaining lifetime at receipt. Prefet
 | Variable | Description |
 |----------|-------------|
 | `CLOUD_IDAAS_CONFIG_PATH` | IDaaS configuration file path (can also be specified via JVM parameter `cloud_idaas_config_path`) |
+
+## Upgrading to 0.1.0-beta
+
+A safe service code such as `service_unavailable` can replace the numeric fallback `503`. Use the HTTP status for status checks. HTTP 4xx remains `ClientException` and 5xx remains `ServerException`. Pass the caught exception to `com.cloud_idaas.core.exception.ErrorClassifier.classify(error)` and use `getKind()`, `isThrottling()` and `isRetryable()` to decide how to handle it. Record `getRequestId()` when available. Avoid logging response bodies or credentials.
+
+Ordinary renewal failures keep valid credentials. Before the stale threshold, failed prefetch allows continued use. At that threshold only `LENIENT` can fall back after a failed refresh. `STRICT` reports failure. Both modes observe cooldowns of 1, 2, 4, 8 and then 10 seconds with up to 20% added jitter. A valid `Retry-After` can extend the wait up to 60 seconds.
+
+Cold starts have no local cooldown. Expiration clears the previous local cooldown once and preserves server limits. The first eligible call starts one shared refresh. Failure starts a new cooldown at one second. Expired credentials are never returned.
+
+Only throttling without valid STS credentials triggers up to three short retries by the shared refresh. The 2-second budget limits scheduled backoffs. A late wake-up counts against future waits. The scheduled retry still runs if the 3500 ms budget and caller deadline allow it. The 3,500 ms budget includes network time and sleep and limits when another retry may start. An in-flight request can still succeed later. A waiter can time out independently.
+
+On HTTP 500, `UnauthorizedOperation` is an authorization denial even though the outer exception is a server error.
 
 ## Support & Feedback
 
